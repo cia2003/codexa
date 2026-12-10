@@ -32,12 +32,13 @@ export async function apiFetch<T>(
   }
 
   if (!response.ok) {
-    const message =
-      typeof result === "object" &&
-      result !== null &&
-      "message" in result &&
-      typeof result.message === "string"
-        ? result.message
+    const payload = typeof result === "object" && result !== null
+      ? result as { message?: unknown; error?: unknown }
+      : {};
+    const message = typeof payload.message === "string"
+      ? payload.message
+      : typeof payload.error === "string"
+        ? payload.error
         : "Permintaan ke server gagal.";
 
     throw new Error(message);

@@ -107,71 +107,55 @@ export default function Home() {
         </div>
       </section>
 
-      <section
-        aria-labelledby="recent-transcriptions-heading"
-        className="pb-[var(--section-padding-y)]"
-      >
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <h2
-            id="recent-transcriptions-heading"
-            className="font-[var(--font-heading)] text-[length:var(--text-3xl)] leading-[var(--text-3xl-line-height)] font-semibold tracking-[-0.015em]"
-          >
-            Recent transcriptions
-          </h2>
-          <Link
-            href={isLoggedIn ? "/history" : "/login"}
-            className="inline-flex min-h-[var(--tap-target-min-size)] shrink-0 items-center text-base font-medium text-[var(--color-primary)] underline underline-offset-4 transition-colors hover:text-[var(--color-primary-hover)]"
-          >
-            View all
-          </Link>
-        </div>
-
-        <div className="relative">
-          <div
-            aria-hidden={!isLoggedIn}
-            className={isLoggedIn ? "" : "pointer-events-none select-none blur-sm"}
-          >
-            {recentTranscriptions.length > 0 ? (
-              <ul className="divide-y divide-[var(--color-border)] rounded-[var(--control-radius)] border border-[var(--color-border)]">
-                {recentTranscriptions.map((transcription) => (
-                  <li key={transcription.id}>
-                    <Link
-                      href={`/transcription/${transcription.id}`}
-                      tabIndex={isLoggedIn ? undefined : -1}
-                      className="flex min-h-[var(--tap-target-min-size)] items-center justify-between gap-4 rounded-[var(--control-radius)] px-4 py-4 transition-colors hover:bg-black/[.03] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] sm:px-6"
-                    >
-                      <span className="min-w-0 truncate font-medium">
-                        {transcription.name}
-                      </span>
-                      <span className="shrink-0 text-sm text-[var(--color-text-muted)]">
-                        Updated{" "}
-                        {new Intl.DateTimeFormat("en", {
-                          dateStyle: "medium",
-                          timeStyle: "short",
-                        }).format(new Date(transcription.updatedAt))}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="rounded-[var(--control-radius)] border border-[var(--color-border)] px-6 py-8 text-center text-base text-[var(--color-text-muted)]">
-                No manuscript were transcribe
-              </p>
-            )}
+      {isLoggedIn && (
+        <section
+          aria-labelledby="recent-transcriptions-heading"
+          className="pb-[var(--section-padding-y)]"
+        >
+          <div className="mb-6 flex items-center justify-between gap-4">
+            <h2
+              id="recent-transcriptions-heading"
+              className="font-[var(--font-heading)] text-[length:var(--text-3xl)] leading-[var(--text-3xl-line-height)] font-semibold tracking-[-0.015em]"
+            >
+              Recent transcriptions
+            </h2>
+            <Link
+              href="/history"
+              className="inline-flex min-h-[var(--tap-target-min-size)] shrink-0 items-center text-base font-medium text-[var(--color-primary)] underline underline-offset-4 transition-colors hover:text-[var(--color-primary-hover)]"
+            >
+              View all
+            </Link>
           </div>
-          {!isLoggedIn && (
-            <div className="absolute inset-0 flex items-center justify-center rounded-[var(--control-radius)] bg-[var(--color-background)]/40">
-              <Link
-                href="/login"
-                className="inline-flex min-h-[var(--control-min-height)] items-center justify-center rounded-[var(--control-radius)] bg-[var(--color-primary)] px-5 py-3 text-base font-medium text-[var(--color-button-text)] transition-colors hover:bg-[var(--color-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)]"
-              >
-                Login to access transcription
-              </Link>
-            </div>
+
+          {recentTranscriptions.length > 0 ? (
+            <ul className="divide-y divide-[var(--color-border)] rounded-[var(--control-radius)] border border-[var(--color-border)]">
+              {recentTranscriptions.map((transcription) => (
+                <li key={transcription.id}>
+                  <Link
+                    href={`/transcription/${transcription.id}`}
+                    className="flex min-h-[var(--tap-target-min-size)] items-center justify-between gap-4 rounded-[var(--control-radius)] px-4 py-4 transition-colors hover:bg-black/[.03] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] sm:px-6"
+                  >
+                    <span className="min-w-0 truncate font-medium">
+                      {transcription.name}
+                    </span>
+                    <span className="shrink-0 text-sm text-[var(--color-text-muted)]">
+                      Updated{" "}
+                      {new Intl.DateTimeFormat("en", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      }).format(new Date(transcription.updatedAt))}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="rounded-[var(--control-radius)] border border-[var(--color-border)] px-6 py-8 text-center text-base text-[var(--color-text-muted)]">
+              No manuscript were transcribe
+            </p>
           )}
-        </div>
-      </section>
+        </section>
+      )}
     </main>
   );
 }

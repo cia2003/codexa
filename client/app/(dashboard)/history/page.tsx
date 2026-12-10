@@ -1,23 +1,65 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRequireAuth } from "@/hooks/useRequireAuth";
+import { apiFetch } from "@/lib/api";
+import { getStoredAccessToken } from "@/lib/api/auth";
 
 type SavedTranscription = {
   id: string;
   name: string;
   savedAt: string;
+  lineCount: number;
 };
 
-const savedTranscriptions: SavedTranscription[] = [];
 const pageSize = 10;
 
 export default function HistoryPage() {
   const isAuthorized = useRequireAuth();
+  const [savedTranscriptions, setSavedTranscriptions] = useState<SavedTranscription[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let isCurrent = true;
+    async function loadHistory() {
+      const token = getStoredAccessToken();
+      if (!token) {
+        setLoadError("Your session has expired. Please sign in again.");
+        setIsLoading(false);
+        return;
+      }
+      try {
+        const response = await apiFetch<{
+          items: { id: string; name: string; saved_at: string; line_count: number }[];
+        }>("/transcription/history", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (isCurrent) {
+          setSavedTranscriptions(response.items.map((item) => ({
+            id: item.id,
+            name: item.name,
+            savedAt: item.saved_at,
+            lineCount: item.line_count,
+          })));
+          setLoadError(null);
+        }
+      } catch (error) {
+        if (isCurrent) {
+          setLoadError(error instanceof Error ? error.message : "Could not load transcription history.");
+        }
+      } finally {
+        if (isCurrent) setIsLoading(false);
+      }
+    }
+    void loadHistory();
+    return () => { isCurrent = false; };
+  }, [isAuthorized]);
 
   const filteredTranscriptions = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -148,11 +190,18 @@ export default function HistoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-border)]">
-                {pageItems.length > 0 ? (
+                {isLoading ? (
+                  <tr><td colSpan={3} className="px-6 py-12 text-center text-sm text-[var(--color-text-muted)]">Loading saved transcriptions...</td></tr>
+                ) : loadError ? (
+                  <tr><td colSpan={3} role="alert" className="px-6 py-12 text-center text-sm text-red-800">{loadError}</td></tr>
+                ) : pageItems.length > 0 ? (
                   pageItems.map((transcription) => (
                     <tr key={transcription.id}>
                       <td className="max-w-[420px] truncate px-6 py-4 text-sm font-medium">
-                        {transcription.name}
+                        <span className="block truncate">{transcription.name}</span>
+                        <span className="mt-1 block text-xs font-normal text-[var(--color-text-muted)]">
+                          {transcription.lineCount} {transcription.lineCount === 1 ? "line" : "lines"}
+                        </span>
                       </td>
                       <td className="whitespace-nowrap px-6 py-4 text-sm text-[var(--color-text-muted)]">
                         {new Intl.DateTimeFormat("en", {

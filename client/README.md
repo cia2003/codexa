@@ -6,6 +6,12 @@ The login and registration pages use the Flask API at `http://localhost:5000/api
 
 After login, the client stores the returned JWT and user profile in browser local storage. Registration creates the account and then prompts the user to log in.
 
+## Manual segmentation workflow
+
+The transcription page provides a two-step workflow. Draw bounding boxes by dragging, or add polygon vertices with clicks and finish with a double-click or the Finish Polygon button. Select regions to move them, resize boxes with their handles, adjust polygon vertices, and use Delete/Backspace, Undo, and Redo to correct the result. Hold Space and drag to pan; zoom controls do not change the stored image-pixel coordinates. In the transcription workspace, image overlays and transcription rows select one another by segment ID and scroll the paired section into view.
+
+AI Segmentation sends the selected image to the authenticated `/manuscripts/ai-process` endpoint on the Flask API. The local YOLO OBB model detects line polygons; this endpoint does not perform OCR or fill transcription fields. Its polygon results replace the editor regions and can be reviewed or adjusted before saving. Save Polygon stores the regions and their original-image coordinates in this browser's local storage, scoped to the signed-in user and uploaded file metadata. When Start Transcription is clicked, the page sends the image and the current editor regions to the separate `/transcription/predict-regions` endpoint. The local TrOCR model transcribes each region and fills its matching text field. Transcription fields are saved with the same record. To reopen a saved record after a reload, choose the same image file again.
+
 ## Getting Started
 
 First, run the development server:

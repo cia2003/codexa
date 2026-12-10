@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local AI models - do not upload to GitHub
+/ai_models/*
+!/ai_models/.gitkeep

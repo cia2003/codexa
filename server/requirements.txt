@@ -12,3 +12,6 @@ redis
 rq
 marshmallow
 gunicorn
+ultralytics
+transformers
+torch
