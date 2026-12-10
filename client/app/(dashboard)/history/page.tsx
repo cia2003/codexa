@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import Swal from "sweetalert2";
 import { useRequireAuth } from "@/hooks/useRequireAuth";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchBlob } from "@/lib/api";
 import { getStoredAccessToken } from "@/lib/api/auth";
 
 type SavedTranscription = {
   id: string;
   name: string;
+  filename: string;
   savedAt: string;
   lineCount: number;
 };
@@ -23,6 +25,7 @@ export default function HistoryPage() {
   const [search, setSearch] = useState("");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [currentPage, setCurrentPage] = useState(1);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -36,7 +39,7 @@ export default function HistoryPage() {
       }
       try {
         const response = await apiFetch<{
-          items: { id: string; name: string; saved_at: string; line_count: number }[];
+          items: { id: string; name: string; filename: string; saved_at: string; line_count: number }[];
         }>("/transcription/history", {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -44,6 +47,7 @@ export default function HistoryPage() {
           setSavedTranscriptions(response.items.map((item) => ({
             id: item.id,
             name: item.name,
+            filename: item.filename,
             savedAt: item.saved_at,
             lineCount: item.line_count,
           })));
@@ -72,7 +76,7 @@ export default function HistoryPage() {
           new Date(first.savedAt).getTime() - new Date(second.savedAt).getTime();
         return sortOrder === "newest" ? -dateDifference : dateDifference;
       });
-  }, [search, sortOrder]);
+  }, [savedTranscriptions, search, sortOrder]);
 
   const totalPages = Math.ceil(filteredTranscriptions.length / pageSize);
   const pageItems = filteredTranscriptions.slice(
@@ -94,6 +98,70 @@ export default function HistoryPage() {
   function updateSortOrder(value: "newest" | "oldest") {
     setSortOrder(value);
     setCurrentPage(1);
+  }
+
+  async function exportPage(transcription: SavedTranscription) {
+    const token = getStoredAccessToken();
+    if (!token) return;
+    try {
+      const blob = await apiFetchBlob(
+        `/transcription/history/${encodeURIComponent(transcription.id)}/image`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = transcription.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      await Swal.fire({
+        title: "Export failed",
+        text: error instanceof Error ? error.message : "Could not export this page.",
+        icon: "error",
+      });
+    }
+  }
+
+  async function deletePage(transcription: SavedTranscription) {
+    const confirmation = await Swal.fire({
+      title: "Delete this page?",
+      text: `“${transcription.name}” and its saved transcription will be permanently deleted.`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Delete page",
+      cancelButtonText: "Cancel",
+      confirmButtonColor: "#b42318",
+    });
+    if (!confirmation.isConfirmed) return;
+
+    const token = getStoredAccessToken();
+    if (!token) return;
+    setDeletingId(transcription.id);
+    try {
+      const result = await apiFetch<{ message: string; deleted_line_count: number }>(`/transcription/history/${encodeURIComponent(transcription.id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setSavedTranscriptions((current) => current.filter((item) => item.id !== transcription.id));
+      await Swal.fire({
+        title: "Page deleted",
+        text: `${result.deleted_line_count} transcribed ${result.deleted_line_count === 1 ? "line was" : "lines were"} removed from the database.`,
+        icon: "success",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (error) {
+      await Swal.fire({
+        title: "Delete failed",
+        text: error instanceof Error ? error.message : "Could not delete this page.",
+        icon: "error",
+      });
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   if (!isAuthorized) return null;
@@ -211,17 +279,25 @@ export default function HistoryPage() {
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-4">
                           <Link
-                            href={`/history/${transcription.id}`}
+                            href={`/transcription?edit=${encodeURIComponent(transcription.id)}`}
                             className="inline-flex min-h-[var(--tap-target-min-size)] items-center text-sm font-medium text-[var(--color-primary)] underline underline-offset-4 hover:text-[var(--color-primary-hover)]"
                           >
-                            View
+                            Edit page
                           </Link>
                           <button
                             type="button"
-                            onClick={() => window.print()}
+                            onClick={() => void exportPage(transcription)}
                             className="inline-flex min-h-[var(--tap-target-min-size)] items-center text-sm font-medium text-[var(--color-primary)] underline underline-offset-4 hover:text-[var(--color-primary-hover)]"
                           >
-                            Export PDF
+                            Export page
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deletePage(transcription)}
+                            disabled={deletingId === transcription.id}
+                            className="inline-flex min-h-[var(--tap-target-min-size)] items-center text-sm font-medium text-red-800 underline underline-offset-4 hover:text-red-950 disabled:opacity-50"
+                          >
+                            {deletingId === transcription.id ? "Deleting..." : "Delete"}
                           </button>
                         </div>
                       </td>

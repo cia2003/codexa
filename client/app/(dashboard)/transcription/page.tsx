@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRequireAuth } from "@/hooks/useRequireAuth";
 import { getStoredAccessToken, getStoredAuthUser } from "@/lib/api/auth";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchBlob } from "@/lib/api";
 import ManualSegmentationEditor, {
   type Point,
   type Segmentation,
@@ -146,6 +146,7 @@ export default function TranscriptionPage() {
   const [transcriptionStatuses, setTranscriptionStatuses] = useState<Record<string, TranscriptionLineStatus>>({});
   const [isSavingHistory, setIsSavingHistory] = useState(false);
   const [historyRecordId, setHistoryRecordId] = useState<string | null>(null);
+  const [historyTitle, setHistoryTitle] = useState<string | null>(null);
   const [transcriptionDurationMs, setTranscriptionDurationMs] = useState(0);
   const [segmentationDurationMs, setSegmentationDurationMs] = useState(0);
   const [stageElapsedMs, setStageElapsedMs] = useState(0);
@@ -156,6 +157,78 @@ export default function TranscriptionPage() {
       if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
   }, [imageUrl]);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const recordId = new URLSearchParams(window.location.search).get("edit");
+    if (!recordId) return;
+
+    let isCurrent = true;
+    async function loadSavedPage() {
+      const token = getStoredAccessToken();
+      if (!token) {
+        setError("Your session has expired. Please sign in again.");
+        return;
+      }
+
+      try {
+        const headers = { Authorization: `Bearer ${token}` };
+        const detail = await apiFetch<{
+          id: string;
+          name: string;
+          filename: string;
+          width: number;
+          height: number;
+          lines: { line_order: number; polygon: number[][]; text: string }[];
+        }>(`/transcription/history/${encodeURIComponent(recordId)}`, { headers });
+        const blob = await apiFetchBlob(
+          `/transcription/history/${encodeURIComponent(recordId)}/image`,
+          { headers },
+        );
+        if (!isCurrent) return;
+
+        const imageFile = new File([blob], detail.filename, {
+          type: blob.type || "image/png",
+        });
+        const userId = getStoredAuthUser()?.id ?? "anonymous";
+        const key = `codexa-manual-segmentation:v1:${encodeURIComponent(userId)}:${encodeURIComponent(imageFile.name)}:${imageFile.size}:${imageFile.lastModified}`;
+        const loadedSegments: Segmentation[] = detail.lines.map((line) => {
+          if (!Array.isArray(line.polygon) || line.polygon.length < 3) {
+            throw new Error("This saved page has no editable line regions.");
+          }
+          return {
+            id: String(line.line_order),
+            type: "polygon",
+            points: line.polygon.map(([x, y]) => ({ x, y })),
+          };
+        });
+
+        setImageFile(imageFile);
+        setImageUrl(URL.createObjectURL(imageFile));
+        setImageKey(key);
+        setImageDimensions({ width: detail.width, height: detail.height });
+        setSegments(loadedSegments);
+        setTranscriptionTexts(Object.fromEntries(
+          detail.lines.map((line) => [String(line.line_order), line.text]),
+        ));
+        setTranscriptionStatuses(Object.fromEntries(
+          loadedSegments.map((segment) => [segment.id, "completed"]),
+        ) as Record<string, TranscriptionLineStatus>);
+        setSegmentationCompleted(loadedSegments.length > 0);
+        setSegmentationSaved(true);
+        setHistoryRecordId(recordId);
+        setHistoryTitle(detail.name);
+        setSavedMessage("Editing the saved page.");
+      } catch (loadError) {
+        if (isCurrent) {
+          setError(loadError instanceof Error ? loadError.message : "Could not load this saved page.");
+        }
+      }
+    }
+
+    void loadSavedPage();
+    return () => { isCurrent = false; };
+  }, [isAuthorized]);
 
   useEffect(() => () => transcriptionAbortRef.current?.abort(), []);
 
@@ -184,6 +257,7 @@ export default function TranscriptionPage() {
     setSegmentationDurationMs(0);
     setTranscriptionStatuses({});
     setHistoryRecordId(null);
+    setHistoryTitle(null);
     setSavedMessage(null);
     setImageDimensions({ width: 0, height: 0 });
     setImageUrl(URL.createObjectURL(file));
@@ -494,36 +568,55 @@ export default function TranscriptionPage() {
   }
 
   async function saveToHistory() {
-    if (!imageFile || !segmentationCompleted || isSavingHistory || historyRecordId) return;
+    if (!imageFile || !segmentationCompleted || isSavingHistory) return;
     const token = getStoredAccessToken();
     if (!token) {
       setError("Sesi login tidak ditemukan. Silakan login kembali.");
       return;
     }
 
-    const form = new FormData();
-    form.append("file", imageFile);
-    form.append("title", imageFile.name);
-    form.append("processing_time_ms", String(Math.round(segmentationDurationMs + transcriptionDurationMs)));
-    form.append("segments", JSON.stringify(orderedSegments.map((segment) => ({
-      id: segment.id,
-      polygon: getSegmentPolygon(segment),
-    }))));
-    form.append("lines", JSON.stringify(orderedSegments.map((segment) => ({
-      id: segment.id,
-      text: transcriptionTexts[segment.id] ?? "",
-    }))));
-
     setIsSavingHistory(true);
     setError(null);
     try {
-      const saved = await apiFetch<{ id: string }>("/transcription/history", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      });
-      setHistoryRecordId(saved.id);
-      setSavedMessage("Transcription saved to History.");
+      if (historyRecordId) {
+        await apiFetch<{ id: string }>(`/transcription/history/${encodeURIComponent(historyRecordId)}`, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            title: historyTitle || imageFile.name,
+            lines: orderedSegments.map((segment, index) => ({
+              line_order: index + 1,
+              polygon: getSegmentPolygon(segment),
+              text: transcriptionTexts[segment.id] ?? "",
+            })),
+          }),
+        });
+        setSavedMessage("Changes saved to History.");
+      } else {
+        const form = new FormData();
+        form.append("file", imageFile);
+        form.append("title", imageFile.name);
+        form.append("processing_time_ms", String(Math.round(segmentationDurationMs + transcriptionDurationMs)));
+        form.append("segments", JSON.stringify(orderedSegments.map((segment) => ({
+          id: segment.id,
+          polygon: getSegmentPolygon(segment),
+        }))));
+        form.append("lines", JSON.stringify(orderedSegments.map((segment) => ({
+          id: segment.id,
+          text: transcriptionTexts[segment.id] ?? "",
+        }))));
+        const saved = await apiFetch<{ id: string }>("/transcription/history", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+        });
+        setHistoryRecordId(saved.id);
+        setHistoryTitle(imageFile.name);
+        setSavedMessage("Transcription saved to History.");
+      }
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save transcription to History.");
     } finally {
@@ -1087,7 +1180,7 @@ export default function TranscriptionPage() {
             disabled={!segmentationCompleted || !imageFile || isTranscribing || isSavingHistory || Boolean(historyRecordId)}
             className="inline-flex min-h-[var(--control-min-height)] items-center justify-center rounded-[var(--control-radius)] bg-[var(--color-primary)] px-5 py-3 text-base font-medium text-[var(--color-button-text)] transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {isSavingHistory ? "Saving..." : historyRecordId ? "Saved to History" : "Save to History"}
+            {isSavingHistory ? "Saving..." : historyRecordId ? "Save Changes" : "Save to History"}
           </button>
           {historyRecordId && (
             <Link

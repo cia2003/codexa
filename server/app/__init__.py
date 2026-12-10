@@ -1,3 +1,5 @@
+import os
+
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -13,6 +15,7 @@ def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
     Config.validate()
+    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
     # DomCloud Passenger berada di belakang nginx.
     app.wsgi_app = ProxyFix(

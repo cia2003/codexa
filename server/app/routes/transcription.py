@@ -5,7 +5,7 @@ import os
 import time
 import uuid
 
-from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, send_file, stream_with_context
 from flask_jwt_extended import get_jwt_identity, jwt_required
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,6 +14,8 @@ from app.extensions import db
 from app.models.manuscript import Manuscript
 from app.models.text_line import TextLine
 from app.models.transcription import JobStatus, Transcription
+from app.models.translation import Translation
+from app.services.storage_service import resolve_manuscript_path
 from app.services.upload_service import upload_manuscript
 
 
@@ -214,7 +216,7 @@ def save_transcription_history():
 
     manuscript = None
     try:
-        manuscript = upload_manuscript(uploaded, user_id)
+        manuscript = upload_manuscript(uploaded, user_id, commit=False)
         transcription = Transcription(
             manuscript_id=manuscript.id,
             user_id=user_id,
@@ -242,18 +244,14 @@ def save_transcription_history():
     except ValueError as error:
         db.session.rollback()
         if manuscript is not None:
-            db.session.delete(manuscript)
-            db.session.commit()
-            path = os.path.join(os.getcwd(), manuscript.storage_path)
+            path = resolve_manuscript_path(manuscript.storage_path, user_id)
             if os.path.isfile(path):
                 os.remove(path)
         return jsonify({"error": str(error)}), 400
     except SQLAlchemyError:
         db.session.rollback()
         if manuscript is not None:
-            db.session.delete(manuscript)
-            db.session.commit()
-            path = os.path.join(os.getcwd(), manuscript.storage_path)
+            path = resolve_manuscript_path(manuscript.storage_path, user_id)
             if os.path.isfile(path):
                 os.remove(path)
         current_app.logger.exception("Could not save transcription history.")
@@ -285,11 +283,153 @@ def transcription_history_detail(transcription_id):
         "saved_at": transcription.created_at.isoformat() if transcription.created_at else None,
         "status": transcription.status.value,
         "processing_time_ms": transcription.processing_time_ms,
+        "width": manuscript.width,
+        "height": manuscript.height,
         "lines": [
             {
                 "line_order": line.line_order,
+                "polygon": line.polygon,
                 "text": line.corrected_text if line.is_edited and line.corrected_text is not None else line.original_text,
             }
             for line in lines
         ],
+    })
+
+
+@transcription_bp.route("/transcription/history/<uuid:transcription_id>/image", methods=["GET"])
+@jwt_required()
+def export_transcription_page(transcription_id):
+    user_id = uuid.UUID(str(get_jwt_identity()))
+    record = (
+        db.session.query(Transcription, Manuscript)
+        .join(Manuscript, Manuscript.id == Transcription.manuscript_id)
+        .filter(
+            Transcription.id == transcription_id,
+            Transcription.user_id == user_id,
+        )
+        .first()
+    )
+    if not record:
+        return jsonify({"error": "Riwayat transkripsi tidak ditemukan."}), 404
+
+    _, manuscript = record
+    try:
+        path = resolve_manuscript_path(manuscript.storage_path, user_id)
+    except ValueError:
+        return jsonify({"error": "Berkas halaman tidak ditemukan."}), 404
+    if not os.path.isfile(path):
+        return jsonify({"error": "Berkas halaman tidak ditemukan."}), 404
+
+    return send_file(
+        path,
+        mimetype=manuscript.mime_type,
+        as_attachment=True,
+        download_name=manuscript.original_filename,
+    )
+
+
+@transcription_bp.route("/transcription/history/<uuid:transcription_id>", methods=["PUT"])
+@jwt_required()
+def update_transcription_history(transcription_id):
+    user_id = uuid.UUID(str(get_jwt_identity()))
+    transcription = Transcription.query.filter_by(
+        id=transcription_id,
+        user_id=user_id,
+    ).first()
+    if not transcription:
+        return jsonify({"error": "Riwayat transkripsi tidak ditemukan."}), 404
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Data transkripsi tidak valid."}), 400
+    title = payload.get("title")
+    lines = payload.get("lines")
+    if not isinstance(title, str) or not title.strip() or len(title.strip()) > 150:
+        return jsonify({"error": "Nama transkripsi tidak valid."}), 400
+    if not isinstance(lines, list) or not lines:
+        return jsonify({"error": "Data baris transkripsi tidak valid."}), 400
+
+    if any(not isinstance(line, dict) for line in lines):
+        return jsonify({"error": "Data transkripsi tidak valid."}), 400
+    if any(not isinstance(line.get("text"), str) for line in lines):
+        return jsonify({"error": "Data transkripsi tidak valid."}), 400
+
+    regions = _parse_regions(json.dumps([
+        {"id": str(index), "polygon": line.get("polygon")}
+        for index, line in enumerate(lines, start=1)
+    ]))
+    if regions is None:
+        return jsonify({"error": "Data poligon baris tidak valid."}), 400
+
+    try:
+        db.session.query(TextLine).filter_by(transcription_id=transcription.id).delete()
+        db.session.add_all([
+            TextLine(
+                transcription_id=transcription.id,
+                line_order=index,
+                polygon=region["polygon"],
+                original_text=line["text"],
+            )
+            for index, (region, line) in enumerate(zip(regions, lines), start=1)
+        ])
+        transcription.title = title.strip()
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Could not update transcription history.")
+        return jsonify({"error": "Transkripsi tidak dapat diperbarui."}), 500
+
+    return jsonify({"id": str(transcription.id), "name": transcription.title})
+
+
+@transcription_bp.route("/transcription/history/<uuid:transcription_id>", methods=["DELETE"])
+@jwt_required()
+def delete_transcription_history(transcription_id):
+    user_id = uuid.UUID(str(get_jwt_identity()))
+    record = (
+        db.session.query(Transcription, Manuscript)
+        .join(Manuscript, Manuscript.id == Transcription.manuscript_id)
+        .filter(
+            Transcription.id == transcription_id,
+            Transcription.user_id == user_id,
+        )
+        .first()
+    )
+    if not record:
+        return jsonify({"error": "Riwayat transkripsi tidak ditemukan."}), 404
+
+    _, manuscript = record
+    try:
+        path = resolve_manuscript_path(manuscript.storage_path, user_id)
+    except ValueError:
+        path = None
+    try:
+        transcription_ids = [row[0] for row in db.session.query(Transcription.id).filter_by(
+            manuscript_id=manuscript.id,
+        ).all()]
+        deleted_line_count = 0
+        if transcription_ids:
+            deleted_line_count = db.session.query(TextLine).filter(
+                TextLine.transcription_id.in_(transcription_ids),
+            ).delete(synchronize_session=False)
+            db.session.query(Translation).filter(
+                Translation.transcription_id.in_(transcription_ids),
+            ).delete(synchronize_session=False)
+            db.session.query(Transcription).filter(
+                Transcription.id.in_(transcription_ids),
+            ).delete(synchronize_session=False)
+        db.session.delete(manuscript)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Could not delete transcription history.")
+        return jsonify({"error": "Riwayat transkripsi tidak dapat dihapus."}), 500
+    if path and os.path.isfile(path):
+        try:
+            os.remove(path)
+        except OSError:
+            current_app.logger.exception("Could not remove manuscript file %s.", path)
+    return jsonify({
+        "message": "Riwayat transkripsi berhasil dihapus.",
+        "deleted_line_count": deleted_line_count,
     })

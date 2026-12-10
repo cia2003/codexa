@@ -15,7 +15,7 @@ ALLOWED_EXTENSIONS = {
 }
 
 
-def upload_manuscript(file, user_id):
+def upload_manuscript(file, user_id, *, commit=True):
 
     if not file:
         raise ValueError("File tidak ditemukan")
@@ -44,15 +44,14 @@ def upload_manuscript(file, user_id):
         image.format,
         "application/octet-stream"
     )
+    file.stream.seek(0)
 
     file_id = str(uuid.uuid4())
 
     filename = f"{file_id}.{extension}"
 
-    user_folder = os.path.join(
-        current_app.config["UPLOAD_FOLDER"],
-        str(user_id)
-    )
+    upload_root = os.path.abspath(current_app.config["UPLOAD_FOLDER"])
+    user_folder = os.path.join(upload_root, str(user_id))
 
     os.makedirs(user_folder, exist_ok=True)
 
@@ -61,22 +60,33 @@ def upload_manuscript(file, user_id):
         filename
     )
 
-    file.save(full_path)
+    staging_path = f"{full_path}.{uuid.uuid4().hex}.tmp"
+    try:
+        file.save(staging_path)
+        os.replace(staging_path, full_path)
+    finally:
+        if os.path.exists(staging_path):
+            os.remove(staging_path)
 
     manuscript = Manuscript(
         user_id=user_id,
         original_filename=original_filename,
-        storage_path=os.path.relpath(
-            full_path,
-            os.getcwd()
-        ),
+        storage_path=os.path.relpath(full_path, upload_root).replace(os.sep, "/"),
         mime_type=mime_type,
         file_size=os.path.getsize(full_path),
         width=width,
         height=height
     )
 
-    db.session.add(manuscript)
-    db.session.commit()
+    try:
+        db.session.add(manuscript)
+        db.session.flush()
+        if commit:
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        if os.path.isfile(full_path):
+            os.remove(full_path)
+        raise
 
     return manuscript

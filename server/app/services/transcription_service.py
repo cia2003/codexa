@@ -8,6 +8,7 @@ from app.models.transcription import (
 )
 
 from app.models.text_line import TextLine
+from app.services.storage_service import resolve_manuscript_path
 
 
 def process_transcription(
@@ -30,7 +31,7 @@ def process_transcription(
     try:
 
         results = htr_service.predict(
-            manuscript.storage_path
+            resolve_manuscript_path(manuscript.storage_path, user_id)
         )
 
         for result in results:

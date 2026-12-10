@@ -37,6 +37,11 @@ class Config:
     )
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    # Verify pooled connections before use and replace long-idle connections.
+    SQLALCHEMY_ENGINE_OPTIONS = {
+        "pool_pre_ping": True,
+        "pool_recycle": 1800,
+    }
 
     CORS_ORIGINS = [
         origin.strip()
@@ -49,10 +54,10 @@ class Config:
 
     MAX_CONTENT_LENGTH = 20 * 1024 * 1024
 
-    UPLOAD_FOLDER = os.path.join(
-        os.getcwd(),
-        "storage",
-        "uploads",
+    UPLOAD_FOLDER = os.path.abspath(
+        os.path.expanduser(
+            os.getenv("UPLOAD_FOLDER") or str(SERVER_DIR / "storage" / "uploads")
+        )
     )
 
     @classmethod

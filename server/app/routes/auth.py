@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.extensions import db
 from app.models.user import User
+from app.services.storage_service import resolve_manuscript_path
 
 
 auth_bp = Blueprint("auth", __name__)
@@ -73,29 +74,16 @@ def _get_current_user():
 
 
 def _remove_user_uploads(user_id, storage_paths):
-    upload_root = os.path.realpath(current_app.config["UPLOAD_FOLDER"])
-    user_directory = os.path.realpath(os.path.join(upload_root, str(user_id)))
-
     for storage_path in storage_paths:
-        file_path = os.path.realpath(
-            storage_path
-            if os.path.isabs(storage_path)
-            else os.path.join(os.getcwd(), storage_path)
-        )
-
         try:
-            if os.path.commonpath((user_directory, file_path)) == user_directory:
+            file_path = resolve_manuscript_path(storage_path, user_id)
+            if os.path.isfile(file_path):
                 os.remove(file_path)
         except (OSError, ValueError):
             current_app.logger.warning(
                 "Could not remove uploaded manuscript for deleted user %s.",
                 user_id,
             )
-
-    try:
-        os.rmdir(user_directory)
-    except OSError:
-        pass
 
 
 @auth_bp.route("/register", methods=["POST"])

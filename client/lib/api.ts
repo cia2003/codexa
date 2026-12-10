@@ -46,3 +46,34 @@ export async function apiFetch<T>(
 
   return result as T;
 }
+
+export async function apiFetchBlob(
+  path: string,
+  init: RequestInit = {},
+): Promise<Blob> {
+  const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (!configuredUrl) {
+    throw new Error("NEXT_PUBLIC_API_URL belum dikonfigurasi.");
+  }
+
+  const baseUrl = configuredUrl.replace(/\/+$/, "");
+  const normalizedPath = path.replace(/^\/+/, "");
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/${normalizedPath}`, init);
+  } catch {
+    throw new Error("Tidak dapat terhubung ke server API.");
+  }
+
+  if (!response.ok) {
+    let message = "Permintaan ke server API gagal.";
+    const payload = await response.json().catch(() => null) as
+      | { error?: unknown; message?: unknown }
+      | null;
+    if (typeof payload?.error === "string") message = payload.error;
+    else if (typeof payload?.message === "string") message = payload.message;
+    throw new Error(message);
+  }
+
+  return response.blob();
+}
