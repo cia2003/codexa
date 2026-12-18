@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useRequireAuth } from "@/hooks/useRequireAuth";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchBlob } from "@/lib/api";
 import { getStoredAccessToken } from "@/lib/api/auth";
 
 type HistoryDetail = {
@@ -14,7 +15,7 @@ type HistoryDetail = {
   saved_at: string | null;
   status: string;
   processing_time_ms: number | null;
-  lines: { line_order: number; text: string }[];
+  lines: { line_order: number; polygon: number[][] | null; text: string }[];
 };
 
 function HistoryDetailContent() {
@@ -22,11 +23,16 @@ function HistoryDetailContent() {
   const { id } = useParams<{ id: string }>();
   const [detail, setDetail] = useState<HistoryDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [cropUrls, setCropUrls] = useState<Record<number, string>>({});
+  const [areCropsLoaded, setAreCropsLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isAuthorized || !id) return;
     let isCurrent = true;
+    const objectUrls: string[] = [];
+    setCropUrls({});
+    setAreCropsLoaded(false);
     async function loadDetail() {
       const token = getStoredAccessToken();
       if (!token) {
@@ -38,7 +44,27 @@ function HistoryDetailContent() {
         const result = await apiFetch<HistoryDetail>(`/transcription/history/${encodeURIComponent(id)}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (isCurrent) setDetail(result);
+        if (!isCurrent) return;
+        setDetail(result);
+
+        const cropEntries = await Promise.all(result.lines.map(async (line) => {
+          if (!line.polygon) return null;
+          try {
+            const blob = await apiFetchBlob(
+              `/transcription/history/${encodeURIComponent(id)}/lines/${line.line_order}/image`,
+              { headers: { Authorization: `Bearer ${token}` } },
+            );
+            const url = URL.createObjectURL(blob);
+            objectUrls.push(url);
+            return [line.line_order, url] as const;
+          } catch {
+            return null;
+          }
+        }));
+        if (isCurrent) {
+          setCropUrls(Object.fromEntries(cropEntries.filter((entry) => entry !== null)));
+          setAreCropsLoaded(true);
+        }
       } catch (loadError) {
         if (isCurrent) setError(loadError instanceof Error ? loadError.message : "Could not load this transcription.");
       } finally {
@@ -46,7 +72,10 @@ function HistoryDetailContent() {
       }
     }
     void loadDetail();
-    return () => { isCurrent = false; };
+    return () => {
+      isCurrent = false;
+      objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
   }, [id, isAuthorized]);
 
   if (!isAuthorized) return null;
@@ -80,6 +109,22 @@ function HistoryDetailContent() {
               {detail.lines.map((line) => (
                 <article key={line.line_order} className="rounded-[var(--control-radius)] border border-[var(--color-border)] bg-white/50 p-4">
                   <h2 className="text-sm font-semibold">Line {line.line_order}</h2>
+                  {cropUrls[line.line_order] ? (
+                    <div className="relative mt-3 h-28 w-full overflow-hidden rounded-[var(--control-radius)] border border-[var(--color-border)] bg-white sm:h-36">
+                      <Image
+                        src={cropUrls[line.line_order]}
+                        alt={`Cropped manuscript image for line ${line.line_order}`}
+                        fill
+                        unoptimized
+                        sizes="(max-width: 768px) 100vw, 900px"
+                        className="object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <p role={areCropsLoaded ? undefined : "status"} className="mt-3 text-sm text-[var(--color-text-muted)]">
+                      {areCropsLoaded ? "Image crop unavailable." : "Loading image crop..."}
+                    </p>
+                  )}
                   <p className="mt-2 whitespace-pre-wrap text-base">{line.text || "—"}</p>
                 </article>
               ))}

@@ -32,16 +32,35 @@ class ManuscriptAIService:
         for result in predictions:
             if result.obb is None or result.obb.xyxyxyxy is None:
                 continue
-            for polygon in result.obb.xyxyxyxy.cpu().numpy():
-                polygons.append(np.clip(polygon.reshape(4, 2),
-                                        [0, 0], [image.width - 1, image.height - 1]))
-        polygons.sort(key=_sort_key)
+            detections = result.obb.xyxyxyxy.cpu().numpy()
+            confidences = (
+                result.obb.conf.cpu().numpy()
+                if result.obb.conf is not None
+                else np.ones(len(detections), dtype=float)
+            )
+            for polygon, confidence in zip(detections, confidences):
+                clipped = np.clip(
+                    polygon.reshape(4, 2),
+                    [0, 0],
+                    [image.width - 1, image.height - 1],
+                )
+                polygons.append((clipped, float(confidence)))
+        polygons.sort(key=lambda detection: _sort_key(detection[0]))
 
         annotated = image.copy()
         draw = ImageDraw.Draw(annotated)
         rows = []
-        for index, polygon in enumerate(polygons, 1):
+        for index, (polygon, confidence) in enumerate(polygons, 1):
             points = [(float(x), float(y)) for x, y in polygon]
-            draw.polygon(points, outline=(255, 48, 48), width=max(2, image.width // 500))
-            rows.append({"line_order": index, "polygon": [[x, y] for x, y in points]})
+            color = (
+                (79, 122, 46) if confidence >= 0.8
+                else (234, 179, 8) if confidence >= 0.5
+                else (220, 38, 38)
+            )
+            draw.polygon(points, outline=color, width=max(2, image.width // 500))
+            rows.append({
+                "line_order": index,
+                "polygon": [[x, y] for x, y in points],
+                "confidence": confidence,
+            })
         return rows, annotated

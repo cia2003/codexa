@@ -1,6 +1,7 @@
 import { apiFetch } from "@/lib/api";
 
 const AUTH_STORAGE_KEY = "codexa-auth";
+const AUTH_EXPIRED_EVENT = "codexa-auth-expired";
 
 export type AuthUser = {
   id: string;
@@ -113,35 +114,55 @@ export function saveAuthSession(response: AuthResponse) {
   window.dispatchEvent(new Event("codexa-auth-change"));
 }
 
-export function getStoredAuthUser(): AuthUser | null {
+type StoredAuthSession = {
+  accessToken?: unknown;
+  user?: AuthUser;
+};
+
+function readStoredAuthSession(): StoredAuthSession | null {
   const storedSession = localStorage.getItem(AUTH_STORAGE_KEY);
   if (!storedSession) return null;
 
   try {
-    const session: { user?: AuthUser } = JSON.parse(storedSession);
-    return session.user ?? null;
+    const session: StoredAuthSession = JSON.parse(storedSession);
+    if (typeof session.accessToken !== "string" || !session.user) {
+      clearAuthSession();
+      return null;
+    }
+
+    const encodedClaims = session.accessToken.split(".")[1];
+    if (!encodedClaims) throw new Error("Invalid access token");
+    const base64Claims = encodedClaims
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .padEnd(Math.ceil(encodedClaims.length / 4) * 4, "=");
+    const claims = JSON.parse(atob(base64Claims)) as { exp?: unknown };
+    if (typeof claims.exp !== "number" || claims.exp * 1000 <= Date.now()) {
+      clearAuthSession();
+      return null;
+    }
+
+    return session;
   } catch {
-    localStorage.removeItem(AUTH_STORAGE_KEY);
+    clearAuthSession();
     return null;
   }
 }
 
-export function getStoredAccessToken(): string | null {
-  const storedSession = localStorage.getItem(AUTH_STORAGE_KEY);
-  if (!storedSession) return null;
+export function getStoredAuthUser(): AuthUser | null {
+  return readStoredAuthSession()?.user ?? null;
+}
 
-  try {
-    const session: { accessToken?: unknown } = JSON.parse(storedSession);
-    return typeof session.accessToken === "string"
-      ? session.accessToken
-      : null;
-  } catch {
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-    return null;
-  }
+export function getStoredAccessToken(): string | null {
+  const accessToken = readStoredAuthSession()?.accessToken;
+  return typeof accessToken === "string" ? accessToken : null;
 }
 
 export function clearAuthSession() {
   localStorage.removeItem(AUTH_STORAGE_KEY);
   window.dispatchEvent(new Event("codexa-auth-change"));
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(AUTH_EXPIRED_EVENT, clearAuthSession);
 }

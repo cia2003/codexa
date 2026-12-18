@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRequireAuth } from "@/hooks/useRequireAuth";
 import { getStoredAccessToken, getStoredAuthUser } from "@/lib/api/auth";
 import { apiFetch, apiFetchBlob } from "@/lib/api";
+import { downloadTranscriptionPdf } from "@/lib/utils/export-transcription-pdf";
 import ManualSegmentationEditor, {
   type Point,
   type Segmentation,
@@ -15,7 +16,7 @@ type WorkflowStep = "segmentation" | "transcription";
 
 type AIResult = {
   annotated_image: string;
-  lines: { line_order: number; polygon: number[][] }[];
+  lines: { line_order: number; polygon: number[][]; confidence: number }[];
   execution_time_ms: number;
 };
 
@@ -40,6 +41,13 @@ function isPoint(value: unknown): value is Point {
 function isSegmentation(value: unknown): value is Segmentation {
   if (typeof value !== "object" || value === null) return false;
   const segment = value as Record<string, unknown>;
+  if (
+    segment.confidence !== undefined &&
+    (typeof segment.confidence !== "number" ||
+      !Number.isFinite(segment.confidence) ||
+      segment.confidence < 0 ||
+      segment.confidence > 1)
+  ) return false;
 
   if (typeof segment.id !== "string" || !segment.id) return false;
   if (segment.type === "bounding-box") {
@@ -115,6 +123,40 @@ function getSegmentPolygon(segment: Segmentation) {
   ];
 }
 
+function cropSegmentImage(image: HTMLImageElement, segment: Segmentation) {
+  const points = getSegmentPolygon(segment).map(([x, y]) => ({
+    x: Math.max(0, Math.min(image.naturalWidth, x)),
+    y: Math.max(0, Math.min(image.naturalHeight, y)),
+  }));
+  const left = Math.floor(Math.min(...points.map((point) => point.x)));
+  const top = Math.floor(Math.min(...points.map((point) => point.y)));
+  const right = Math.ceil(Math.max(...points.map((point) => point.x)));
+  const bottom = Math.ceil(Math.max(...points.map((point) => point.y)));
+  if (right <= left || bottom <= top) {
+    throw new Error("A line region falls outside the manuscript image.");
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = right - left;
+  canvas.height = bottom - top;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Could not prepare a line image for export.");
+
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.beginPath();
+  points.forEach((point, index) => {
+    const x = point.x - left;
+    const y = point.y - top;
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.closePath();
+  context.clip();
+  context.drawImage(image, -left, -top);
+  return canvas.toDataURL("image/png");
+}
+
 const buttonClass =
   "inline-flex min-h-[var(--control-min-height)] items-center justify-center rounded-[var(--control-radius)] px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] sm:px-5 sm:text-base";
 
@@ -145,6 +187,7 @@ export default function TranscriptionPage() {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcriptionStatuses, setTranscriptionStatuses] = useState<Record<string, TranscriptionLineStatus>>({});
   const [isSavingHistory, setIsSavingHistory] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [historyRecordId, setHistoryRecordId] = useState<string | null>(null);
   const [historyTitle, setHistoryTitle] = useState<string | null>(null);
   const [transcriptionDurationMs, setTranscriptionDurationMs] = useState(0);
@@ -160,8 +203,9 @@ export default function TranscriptionPage() {
 
   useEffect(() => {
     if (!isAuthorized) return;
-    const recordId = new URLSearchParams(window.location.search).get("edit");
-    if (!recordId) return;
+    const requestedRecordId = new URLSearchParams(window.location.search).get("edit");
+    if (!requestedRecordId) return;
+    const recordId: string = requestedRecordId;
 
     let isCurrent = true;
     async function loadSavedPage() {
@@ -533,6 +577,14 @@ export default function TranscriptionPage() {
         throw new Error("AI returned an invalid segmentation execution time.");
       }
       const aiSegments = result.lines.map((line) => {
+        if (
+          typeof line.confidence !== "number" ||
+          !Number.isFinite(line.confidence) ||
+          line.confidence < 0 ||
+          line.confidence > 1
+        ) {
+          throw new Error("AI returned an invalid segmentation confidence.");
+        }
         const points = line.polygon.map((point) => ({
           x: point[0],
           y: point[1],
@@ -550,6 +602,7 @@ export default function TranscriptionPage() {
           id: `ai-line-${line.line_order}`,
           type: "polygon" as const,
           points,
+          confidence: line.confidence,
         };
       });
       if (aiSegments.length === 0) {
@@ -621,6 +674,33 @@ export default function TranscriptionPage() {
       setError(saveError instanceof Error ? saveError.message : "Could not save transcription to History.");
     } finally {
       setIsSavingHistory(false);
+    }
+  }
+
+  async function exportPdf() {
+    if (!imageFile || !imageUrl || !segments.length || isExportingPdf) return;
+    setIsExportingPdf(true);
+    setError(null);
+    try {
+      const sourceImage = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new window.Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("Could not load the manuscript image for export."));
+        image.src = imageUrl;
+      });
+      await downloadTranscriptionPdf({
+        title: imageFile.name,
+        fullPageImage: imageFile,
+        lines: orderedSegments.map((segment, index) => ({
+          lineNumber: index + 1,
+          image: cropSegmentImage(sourceImage, segment),
+          text: transcriptionTexts[segment.id] ?? "",
+        })),
+      });
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "Could not export this page as a PDF.");
+    } finally {
+      setIsExportingPdf(false);
     }
   }
 
@@ -952,8 +1032,12 @@ export default function TranscriptionPage() {
                   </svg>
                   <p className="font-medium">Drag a photo here</p>
                   <p className="mt-2 text-sm text-[var(--color-text-muted)]">or</p>
+                  <label htmlFor="manuscript-file-input" className="sr-only">
+                    Choose a manuscript image
+                  </label>
                   <input
                     ref={fileInputRef}
+                    id="manuscript-file-input"
                     type="file"
                     accept="image/*"
                     className="sr-only"
@@ -1058,8 +1142,11 @@ export default function TranscriptionPage() {
                             transcriptionStatuses[segment.id] === "error" ? "Transcription failed for this line" : "Waiting"}
                       </p>
                     )}
+                    <label htmlFor={`transcription-${segment.id}`} className="sr-only">
+                      Transcription for line {index + 1}
+                    </label>
                     <textarea
-                      aria-label={`Transcribe line ${index + 1}, segment ${segment.id}`}
+                      id={`transcription-${segment.id}`}
                       value={transcriptionTexts[segment.id] ?? ""}
                       onFocus={() => selectSegment(segment.id, "transcription")}
                       onChange={(event) => updateTranscription(segment.id, event.target.value)}
@@ -1177,7 +1264,7 @@ export default function TranscriptionPage() {
           <button
             type="button"
             onClick={saveToHistory}
-            disabled={!segmentationCompleted || !imageFile || isTranscribing || isSavingHistory || Boolean(historyRecordId)}
+            disabled={!segmentationCompleted || !imageFile || isTranscribing || isSavingHistory}
             className="inline-flex min-h-[var(--control-min-height)] items-center justify-center rounded-[var(--control-radius)] bg-[var(--color-primary)] px-5 py-3 text-base font-medium text-[var(--color-button-text)] transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSavingHistory ? "Saving..." : historyRecordId ? "Save Changes" : "Save to History"}
@@ -1192,10 +1279,11 @@ export default function TranscriptionPage() {
           )}
           <button
             type="button"
-            disabled
-            className="inline-flex min-h-[var(--control-min-height)] items-center justify-center rounded-[var(--control-radius)] border border-[var(--color-border)] px-5 py-3 text-base font-medium text-[var(--color-text)] opacity-50 disabled:cursor-not-allowed"
+            onClick={() => void exportPdf()}
+            disabled={!imageFile || !segments.length || isTranscribing || isExportingPdf}
+            className="inline-flex min-h-[var(--control-min-height)] items-center justify-center rounded-[var(--control-radius)] border border-[var(--color-border)] px-5 py-3 text-base font-medium text-[var(--color-text)] transition-colors hover:bg-black/[.03] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Export PDF
+            {isExportingPdf ? "Preparing PDF..." : "Export PDF"}
           </button>
         </div>
       </div>

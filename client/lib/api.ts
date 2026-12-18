@@ -23,6 +23,14 @@ export async function apiFetch<T>(
     throw new Error("Tidak dapat terhubung ke server API.");
   }
 
+  if (
+    response.status === 401 &&
+    headers.has("Authorization") &&
+    typeof window !== "undefined"
+  ) {
+    window.dispatchEvent(new Event("codexa-auth-expired"));
+  }
+
   let result: unknown;
 
   try {
@@ -63,6 +71,14 @@ export async function apiFetchBlob(
     response = await fetch(`${baseUrl}/${normalizedPath}`, init);
   } catch {
     throw new Error("Tidak dapat terhubung ke server API.");
+  }
+
+  if (
+    response.status === 401 &&
+    new Headers(init.headers).has("Authorization") &&
+    typeof window !== "undefined"
+  ) {
+    window.dispatchEvent(new Event("codexa-auth-expired"));
   }
 
   if (!response.ok) {

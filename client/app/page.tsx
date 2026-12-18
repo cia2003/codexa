@@ -2,18 +2,20 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { getStoredAuthUser } from "@/lib/api/auth";
+import { apiFetch } from "@/lib/api";
+import { getStoredAccessToken, getStoredAuthUser } from "@/lib/api/auth";
 
 type RecentTranscription = {
   id: string;
   name: string;
-  updatedAt: string;
+  savedAt: string | null;
 };
-
-const recentTranscriptions: RecentTranscription[] = [];
 
 export default function Home() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [recentTranscriptions, setRecentTranscriptions] = useState<RecentTranscription[]>([]);
+  const [isLoadingRecent, setIsLoadingRecent] = useState(false);
+  const [recentError, setRecentError] = useState<string | null>(null);
 
   useEffect(() => {
     const syncAuth = () => setIsLoggedIn(Boolean(getStoredAuthUser()));
@@ -26,6 +28,50 @@ export default function Home() {
       window.removeEventListener("codexa-auth-change", syncAuth);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      setRecentTranscriptions([]);
+      setRecentError(null);
+      return;
+    }
+
+    let isCurrent = true;
+    async function loadRecentTranscriptions() {
+      const token = getStoredAccessToken();
+      if (!token) {
+        setRecentTranscriptions([]);
+        setIsLoadingRecent(false);
+        return;
+      }
+
+      setIsLoadingRecent(true);
+      setRecentError(null);
+      try {
+        const response = await apiFetch<{
+          items: { id: string; name: string; saved_at: string | null }[];
+        }>("/transcription/history", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (isCurrent) {
+          setRecentTranscriptions(response.items.slice(0, 5).map((item) => ({
+            id: item.id,
+            name: item.name,
+            savedAt: item.saved_at,
+          })));
+        }
+      } catch (error) {
+        if (isCurrent) {
+          setRecentError(error instanceof Error ? error.message : "Could not load recent transcriptions.");
+        }
+      } finally {
+        if (isCurrent) setIsLoadingRecent(false);
+      }
+    }
+
+    void loadRecentTranscriptions();
+    return () => { isCurrent = false; };
+  }, [isLoggedIn]);
 
   return (
     <main className="mx-auto w-full flex-1 px-5 min-[1440px]:px-[160px]">
@@ -127,23 +173,33 @@ export default function Home() {
             </Link>
           </div>
 
-          {recentTranscriptions.length > 0 ? (
+          {isLoadingRecent ? (
+            <p role="status" className="rounded-[var(--control-radius)] border border-[var(--color-border)] px-6 py-8 text-center text-base text-[var(--color-text-muted)]">
+              Loading recent transcriptions...
+            </p>
+          ) : recentError ? (
+            <p role="alert" className="rounded-[var(--control-radius)] border border-[var(--color-border)] px-6 py-8 text-center text-base text-red-800">
+              {recentError}
+            </p>
+          ) : recentTranscriptions.length > 0 ? (
             <ul className="divide-y divide-[var(--color-border)] rounded-[var(--control-radius)] border border-[var(--color-border)]">
               {recentTranscriptions.map((transcription) => (
                 <li key={transcription.id}>
                   <Link
-                    href={`/transcription/${transcription.id}`}
+                    href={`/history/${transcription.id}`}
                     className="flex min-h-[var(--tap-target-min-size)] items-center justify-between gap-4 rounded-[var(--control-radius)] px-4 py-4 transition-colors hover:bg-black/[.03] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] sm:px-6"
                   >
                     <span className="min-w-0 truncate font-medium">
                       {transcription.name}
                     </span>
                     <span className="shrink-0 text-sm text-[var(--color-text-muted)]">
-                      Updated{" "}
-                      {new Intl.DateTimeFormat("en", {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      }).format(new Date(transcription.updatedAt))}
+                      Saved{" "}
+                      {transcription.savedAt
+                        ? new Intl.DateTimeFormat("en", {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          }).format(new Date(transcription.savedAt))
+                        : "Date unavailable"}
                     </span>
                   </Link>
                 </li>
@@ -151,7 +207,7 @@ export default function Home() {
             </ul>
           ) : (
             <p className="rounded-[var(--control-radius)] border border-[var(--color-border)] px-6 py-8 text-center text-base text-[var(--color-text-muted)]">
-              No manuscript were transcribe
+              No manuscripts have been transcribed yet.
             </p>
           )}
         </section>

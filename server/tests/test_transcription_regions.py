@@ -1,6 +1,9 @@
 import json
+import tempfile
 import unittest
+import uuid
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -63,6 +66,7 @@ class TranscriptionRegionEndpointTests(unittest.TestCase):
             TESTING=True,
             JWT_SECRET_KEY="test-secret-for-transcription-tests",
         )
+        self.app = app
         JWTManager(app)
         app.register_blueprint(transcription.transcription_bp, url_prefix="/api")
         self.client = app.test_client()
@@ -136,6 +140,37 @@ class TranscriptionRegionEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.processor.images, [])
+
+    def test_history_image_is_served_inline_for_editing(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "page.png"
+            Image.new("RGB", (20, 10), "white").save(image_path)
+            transcription_record = SimpleNamespace(id=uuid.uuid4())
+            manuscript = SimpleNamespace(
+                storage_path="user/page.png",
+                mime_type="image/png",
+                original_filename="page.png",
+            )
+            query = patch("app.routes.transcription.db.session.query")
+            resolve_path = patch(
+                "app.routes.transcription.resolve_manuscript_path",
+                return_value=str(image_path),
+            )
+            with self.app.app_context():
+                token = create_access_token(identity=str(uuid.uuid4()))
+            with query as mock_query, resolve_path:
+                (
+                    mock_query.return_value.join.return_value.filter.return_value
+                    .first.return_value
+                ) = (transcription_record, manuscript)
+                response = self.client.get(
+                    f"/api/transcription/history/{transcription_record.id}/image",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("inline", response.headers["Content-Disposition"])
+        self.assertEqual(response.mimetype, "image/png")
 
 
 if __name__ == "__main__":

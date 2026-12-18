@@ -6,6 +6,7 @@ import Swal from "sweetalert2";
 import { useRequireAuth } from "@/hooks/useRequireAuth";
 import { apiFetch, apiFetchBlob } from "@/lib/api";
 import { getStoredAccessToken } from "@/lib/api/auth";
+import { downloadTranscriptionPdf } from "@/lib/utils/export-transcription-pdf";
 
 type SavedTranscription = {
   id: string;
@@ -26,6 +27,7 @@ export default function HistoryPage() {
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [currentPage, setCurrentPage] = useState(1);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -122,6 +124,53 @@ export default function HistoryPage() {
         text: error instanceof Error ? error.message : "Could not export this page.",
         icon: "error",
       });
+    }
+  }
+
+  async function exportPdf(transcription: SavedTranscription) {
+    const token = getStoredAccessToken();
+    if (!token) {
+      await Swal.fire({
+        title: "Export failed",
+        text: "Your session has expired. Please sign in again.",
+        icon: "error",
+      });
+      return;
+    }
+
+    setExportingPdfId(transcription.id);
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      const detail = await apiFetch<{
+        name: string;
+        lines: { line_order: number; text: string }[];
+      }>(`/transcription/history/${encodeURIComponent(transcription.id)}`, { headers });
+      const fullPageImage = await apiFetchBlob(
+        `/transcription/history/${encodeURIComponent(transcription.id)}/image`,
+        { headers },
+      );
+      const lines = await Promise.all(detail.lines.map(async (line) => ({
+        lineNumber: line.line_order,
+        text: line.text,
+        image: await apiFetchBlob(
+          `/transcription/history/${encodeURIComponent(transcription.id)}/lines/${line.line_order}/image`,
+          { headers },
+        ),
+      })));
+
+      await downloadTranscriptionPdf({
+        title: detail.name || transcription.filename,
+        fullPageImage,
+        lines,
+      });
+    } catch (error) {
+      await Swal.fire({
+        title: "PDF export failed",
+        text: error instanceof Error ? error.message : "Could not export this transcription as a PDF.",
+        icon: "error",
+      });
+    } finally {
+      setExportingPdfId(null);
     }
   }
 
@@ -266,7 +315,9 @@ export default function HistoryPage() {
                   pageItems.map((transcription) => (
                     <tr key={transcription.id}>
                       <td className="max-w-[420px] truncate px-6 py-4 text-sm font-medium">
-                        <span className="block truncate">{transcription.name}</span>
+                        <Link href={`/history/${transcription.id}`} className="block truncate hover:text-[var(--color-primary)]">
+                          {transcription.name}
+                        </Link>
                         <span className="mt-1 block text-xs font-normal text-[var(--color-text-muted)]">
                           {transcription.lineCount} {transcription.lineCount === 1 ? "line" : "lines"}
                         </span>
@@ -286,10 +337,18 @@ export default function HistoryPage() {
                           </Link>
                           <button
                             type="button"
+                            onClick={() => void exportPdf(transcription)}
+                            disabled={exportingPdfId !== null}
+                            className="inline-flex min-h-[var(--tap-target-min-size)] items-center text-sm font-medium text-[var(--color-primary)] underline underline-offset-4 hover:text-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {exportingPdfId === transcription.id ? "Preparing PDF..." : "Export PDF"}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void exportPage(transcription)}
                             className="inline-flex min-h-[var(--tap-target-min-size)] items-center text-sm font-medium text-[var(--color-primary)] underline underline-offset-4 hover:text-[var(--color-primary-hover)]"
                           >
-                            Export page
+                            Download image
                           </button>
                           <button
                             type="button"

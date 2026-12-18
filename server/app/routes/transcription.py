@@ -15,6 +15,7 @@ from app.models.manuscript import Manuscript
 from app.models.text_line import TextLine
 from app.models.transcription import JobStatus, Transcription
 from app.models.translation import Translation
+from app.services.image_crop_service import crop_polygon
 from app.services.storage_service import resolve_manuscript_path
 from app.services.upload_service import upload_manuscript
 
@@ -323,9 +324,49 @@ def export_transcription_page(transcription_id):
     return send_file(
         path,
         mimetype=manuscript.mime_type,
-        as_attachment=True,
+        as_attachment=False,
         download_name=manuscript.original_filename,
     )
+
+
+@transcription_bp.route(
+    "/transcription/history/<uuid:transcription_id>/lines/<int:line_order>/image",
+    methods=["GET"],
+)
+@jwt_required()
+def transcription_history_line_image(transcription_id, line_order):
+    user_id = uuid.UUID(str(get_jwt_identity()))
+    record = (
+        db.session.query(Transcription, Manuscript)
+        .join(Manuscript, Manuscript.id == Transcription.manuscript_id)
+        .filter(
+            Transcription.id == transcription_id,
+            Transcription.user_id == user_id,
+        )
+        .first()
+    )
+    if not record:
+        return jsonify({"error": "Riwayat transkripsi tidak ditemukan."}), 404
+
+    transcription, manuscript = record
+    line = TextLine.query.filter_by(
+        transcription_id=transcription.id,
+        line_order=line_order,
+    ).first()
+    if not line or not line.polygon:
+        return jsonify({"error": "Crop baris tidak ditemukan."}), 404
+
+    try:
+        path = resolve_manuscript_path(manuscript.storage_path, user_id)
+        with Image.open(path) as source:
+            crop = crop_polygon(source.convert("RGB"), line.polygon)
+    except (OSError, ValueError):
+        return jsonify({"error": "Gambar baris tidak dapat diproses."}), 404
+
+    image_buffer = io.BytesIO()
+    crop.save(image_buffer, format="PNG")
+    image_buffer.seek(0)
+    return send_file(image_buffer, mimetype="image/png")
 
 
 @transcription_bp.route("/transcription/history/<uuid:transcription_id>", methods=["PUT"])

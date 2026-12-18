@@ -9,6 +9,7 @@ export type Segmentation =
   | {
       id: string;
       type: "bounding-box";
+      confidence?: number;
       x: number;
       y: number;
       width: number;
@@ -17,6 +18,7 @@ export type Segmentation =
   | {
       id: string;
       type: "polygon";
+      confidence?: number;
       points: Point[];
     };
 
@@ -103,6 +105,13 @@ function getPolygonBounds(points: Point[]) {
     top: Math.min(...ys),
     bottom: Math.max(...ys),
   };
+}
+
+function getConfidenceColor(confidence?: number) {
+  if (confidence === undefined) return null;
+  if (confidence >= 0.8) return { stroke: "#4f7a2e", fill: "rgba(79,122,46,.14)" };
+  if (confidence >= 0.5) return { stroke: "#ca8a04", fill: "rgba(234,179,8,.2)" };
+  return { stroke: "#dc2626", fill: "rgba(220,38,38,.16)" };
 }
 
 function resizeBox(
@@ -760,16 +769,27 @@ export default function ManualSegmentationEditor({
             >
               {segments.map((segment, index) => {
                 const active = segment.id === selectedId;
-                const stroke = active ? "#b8893b" : "#4f7a2e";
+                const confidenceColor = getConfidenceColor(segment.confidence);
+                const stroke = confidenceColor?.stroke ?? (active ? "#b8893b" : "#4f7a2e");
+                const fill = confidenceColor?.fill ?? (active ? "rgba(184,137,59,.18)" : "rgba(79,122,46,.12)");
                 return (
                   <g key={segment.id}>
+                    {segment.confidence !== undefined && (
+                      <title>
+                        {segment.confidence < 0.5
+                          ? "Low confidence — review"
+                          : segment.confidence < 0.8
+                            ? "Medium confidence"
+                            : "High confidence"} ({segment.confidence.toFixed(2)})
+                      </title>
+                    )}
                     {segment.type === "bounding-box" ? (
                       <rect
                         x={segment.x}
                         y={segment.y}
                         width={segment.width}
                         height={segment.height}
-                        fill={active ? "rgba(184,137,59,.18)" : "rgba(79,122,46,.12)"}
+                        fill={fill}
                         stroke={stroke}
                         strokeWidth={1}
                         vectorEffect="non-scaling-stroke"
@@ -779,7 +799,7 @@ export default function ManualSegmentationEditor({
                     ) : (
                       <polygon
                         points={segment.points.map((point) => `${point.x},${point.y}`).join(" ")}
-                        fill={active ? "rgba(184,137,59,.18)" : "rgba(79,122,46,.12)"}
+                        fill={fill}
                         stroke={stroke}
                         strokeWidth={1}
                         strokeLinejoin="round"
